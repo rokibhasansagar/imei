@@ -20,6 +20,7 @@ OUTPUT_DIR=""
 WORK_DIR="/tmp/imei-build"
 INSTALL_PACKAGES="yes"
 KEEP_WORKDIR="no"
+SKIP_HASH_CHECK="no"
 SKIP_AOM="no"
 SKIP_LIBHEIF="no"
 SKIP_JXL="no"
@@ -38,6 +39,7 @@ LIBJXL_HASH="$(read_hash_file libjxl)"
 IMAGEMAGICK_HASH="$(read_hash_file imagemagick)"
 DISABLED_DELEGATES=()
 CMAKE_GENERATOR_ARGS=()
+BUILT_DEB_PACKAGES=()
 
 usage() {
   cat <<'EOF'
@@ -49,6 +51,7 @@ Options:
   --work-dir <dir>                   Build workspace
   --no-install                       Do not install generated packages after build
   --keep-work-dir                    Keep the build workspace after completion
+  --skip-hash-check                  Allow custom versions without a pre-pinned hash
   --skip-aom                         Do not build libaom
   --skip-libheif                     Do not build libheif
   --skip-jpeg-xl                     Do not build libjxl
@@ -108,6 +111,10 @@ while [[ $# -gt 0 ]]; do
     ;;
   --keep-work-dir)
     KEEP_WORKDIR="yes"
+    shift
+    ;;
+  --skip-hash-check)
+    SKIP_HASH_CHECK="yes"
     shift
     ;;
   --skip-aom)
@@ -172,10 +179,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-require_commands curl sha1sum tar make cmake dpkg-deb dpkg-shlibdeps file sed find xargs
-if [[ "$SKIP_LIBHEIF" != "yes" ]]; then
-  configure_target_toolchain "$TARGET"
-fi
+require_commands curl sha1sum sha256sum tar make cmake dpkg-deb dpkg-shlibdeps file sed find xargs
 
 if command_exists ninja; then
   CMAKE_GENERATOR_ARGS=(-G Ninja)
@@ -214,7 +218,6 @@ BUILD_ROOT="$WORK_DIR/build"
 STAGE_ROOT="$WORK_DIR/stage"
 mkdir -p "$SOURCE_DIR" "$BUILD_ROOT" "$STAGE_ROOT"
 
-# Remove the temporary workspace unless the caller asked to inspect it afterward.
 cleanup() {
   if [[ "$KEEP_WORKDIR" != "yes" ]]; then
     rm -rf "$WORK_DIR"
@@ -222,6 +225,27 @@ cleanup() {
 }
 
 trap cleanup EXIT
+
+fetch_source_with_hash_policy() {
+  local component_name="$1"
+  local url="$2"
+  local expected_hash="$3"
+  local archive_path="$4"
+  local actual_hash=""
+
+  if [[ "$SKIP_HASH_CHECK" == "yes" ]]; then
+    rm -f "$archive_path"
+    curl -fsSL --retry 3 --retry-delay 1 "$url" -o "$archive_path"
+    case "${#expected_hash}" in
+    64) actual_hash="$(sha256sum "$archive_path" | awk '{print $1}')" ;;
+    40 | *) actual_hash="$(sha1sum "$archive_path" | awk '{print $1}')" ;;
+    esac
+    download_source_archive "$component_name" "$url" "$actual_hash" "$archive_path"
+    return 0
+  fi
+
+  download_source_archive "$component_name" "$url" "$expected_hash" "$archive_path"
+}
 
 run_post_install_smoke_tests() {
   local expected_formats=("JPEG")
@@ -237,20 +261,17 @@ run_post_install_smoke_tests() {
   smoke_test_imagemagick_installation "/usr/bin/magick" "/usr/bin/identify" "${expected_formats[@]}"
 }
 
-# Build the final .deb path for one package/version/architecture tuple.
 package_output_path() {
   local package_name="$1"
   local deb_version="$2"
   printf '%s/%s_%s_%s.deb\n' "$OUTPUT_DIR" "$package_name" "$deb_version" "$ARCH"
 }
 
-# Recreate a directory from scratch.
 reset_dir() {
   rm -rf "$1"
   mkdir -p "$1"
 }
 
-# Emit null-delimited ELF file paths from the staged package tree.
 collect_elf_files() {
   local search_root="$1"
   find "$search_root" -type f -print0 | while IFS= read -r -d '' candidate; do
@@ -260,7 +281,6 @@ collect_elf_files() {
   done
 }
 
-# Generate a DEBIAN/shlibs file from the staged shared libraries in the package.
 create_shlibs_file() {
   local stage_dir="$1"
   local package_name="$2"
@@ -287,7 +307,6 @@ create_shlibs_file() {
   printf '%s\n' "${entries[@]}" | sort -u >"$shlibs_path"
 }
 
-# Write the Debian control metadata for a staged package tree.
 write_control_file() {
   local stage_dir="$1"
   local package_name="$2"
@@ -324,7 +343,6 @@ write_control_file() {
   } >"$stage_dir/DEBIAN/control"
 }
 
-# Ask dpkg-shlibdeps for runtime dependencies based on the staged ELF files.
 compute_package_dependencies() {
   local stage_dir="$1"
   local package_name="$2"
@@ -332,6 +350,14 @@ compute_package_dependencies() {
   local dep_output
   local dep_line
   local shlibdeps_dir
+  local lib_flags=(-l"$stage_dir$IMEI_PREFIX/lib" -l"$IMEI_PREFIX/lib")
+  local staged_lib_dir
+
+  for staged_lib_dir in "$STAGE_ROOT"/*"$IMEI_PREFIX/lib"; do
+    if [[ -d "$staged_lib_dir" ]]; then
+      lib_flags+=(-l"$staged_lib_dir")
+    fi
+  done
 
   while IFS= read -r -d '' file_path; do
     elf_files+=("$file_path")
@@ -361,8 +387,7 @@ EOF
       --ignore-missing-info \
       -O \
       -x"$package_name" \
-      -l"$stage_dir$IMEI_PREFIX/lib" \
-      -l"$IMEI_PREFIX/lib" \
+      "${lib_flags[@]}" \
       "${elf_files[@]}"
   )"
   rm -rf "$shlibdeps_dir"
@@ -371,7 +396,6 @@ EOF
   printf '%s\n' "$dep_line"
 }
 
-# Turn a staged install tree into a .deb, combining explicit and auto-detected deps.
 build_package_from_stage() {
   local stage_dir="$1"
   local package_name="$2"
@@ -401,18 +425,38 @@ build_package_from_stage() {
 
   write_control_file "$stage_dir" "$package_name" "$deb_version" "$description" "$combined_depends" "$recommends" "$provides" "$conflicts" "$ARCH"
   dpkg-deb --build --root-owner-group "$stage_dir" "$output_path" >/dev/null
+  BUILT_DEB_PACKAGES+=("$output_path")
 }
 
-# Install a locally built package when the caller requested immediate installation.
-install_built_package() {
-  local package_path="$1"
+build_staged_env_paths() {
+  STAGED_PKG_CONFIG_PATH="$IMEI_PREFIX/lib/pkgconfig"
+  STAGED_CMAKE_PREFIX_PATH="$IMEI_PREFIX"
+  STAGED_CPPFLAGS=""
+  STAGED_LDFLAGS="-Wl,-rpath,$IMEI_PREFIX/lib"
 
-  if [[ "$INSTALL_PACKAGES" == "yes" ]]; then
-    apt-get install -y "$package_path" >/dev/null
+  local pkg_stage
+  local prefix_root
+  for pkg_stage in aom libheif libjxl; do
+    prefix_root="$STAGE_ROOT/$pkg_stage$IMEI_PREFIX"
+    if [[ -d "$prefix_root/lib/pkgconfig" ]]; then
+      STAGED_PKG_CONFIG_PATH="$prefix_root/lib/pkgconfig:$STAGED_PKG_CONFIG_PATH"
+    fi
+    if [[ -d "$prefix_root" ]]; then
+      STAGED_CMAKE_PREFIX_PATH="$prefix_root;$STAGED_CMAKE_PREFIX_PATH"
+    fi
+    if [[ -d "$prefix_root/include" ]]; then
+      STAGED_CPPFLAGS="$STAGED_CPPFLAGS -I$prefix_root/include"
+    fi
+    if [[ -d "$prefix_root/lib" ]]; then
+      STAGED_LDFLAGS="$STAGED_LDFLAGS -L$prefix_root/lib -Wl,-rpath-link,$prefix_root/lib"
+    fi
+  done
+
+  if [[ -n "${PKG_CONFIG_PATH:-}" ]]; then
+    STAGED_PKG_CONFIG_PATH="$STAGED_PKG_CONFIG_PATH:$PKG_CONFIG_PATH"
   fi
 }
 
-# Build and package IMEI's private libaom runtime.
 build_aom() {
   local upstream_version="$1"
   local deb_version
@@ -431,7 +475,7 @@ build_aom() {
 
   echo "Building imei-libaom $upstream_version for $TARGET"
 
-  download_source_archive "aom" "$GH_FILE_BASE/SoftCreatR/aom/tar.gz/v$upstream_version" "$AOM_HASH" "$source_archive"
+  fetch_source_with_hash_policy "aom" "$GH_FILE_BASE/rokibhasansagar/aom/tar.gz/v$upstream_version" "$AOM_HASH" "$source_archive"
   rm -rf "$source_dir"
   tar -xf "$source_archive" -C "$SOURCE_DIR"
   reset_dir "$build_dir"
@@ -471,11 +515,8 @@ build_aom() {
     "" \
     "" \
     "$output_path"
-
-  install_built_package "$output_path"
 }
 
-# Build and package IMEI's private libheif runtime against the IMEI libaom stack.
 build_libheif() {
   local upstream_version="$1"
   local deb_version
@@ -495,20 +536,24 @@ build_libheif() {
 
   echo "Building imei-libheif $upstream_version for $TARGET"
 
-  download_source_archive "libheif" "$GH_FILE_BASE/strukturag/libheif/tar.gz/v$upstream_version" "$LIBHEIF_HASH" "$source_archive"
+  fetch_source_with_hash_policy "libheif" "$GH_FILE_BASE/strukturag/libheif/tar.gz/v$upstream_version" "$LIBHEIF_HASH" "$source_archive"
   rm -rf "$source_dir"
   tar -xf "$source_archive" -C "$SOURCE_DIR"
   patch_libheif_source_compatibility "$source_dir"
   reset_dir "$build_dir"
   reset_dir "$stage_dir"
+  build_staged_env_paths
 
   run_logged_command "libheif configure" \
-    env PKG_CONFIG_PATH="$IMEI_PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
+    env PKG_CONFIG_PATH="$STAGED_PKG_CONFIG_PATH" \
+      CPPFLAGS="${CPPFLAGS:+$CPPFLAGS }$STAGED_CPPFLAGS" \
+      LDFLAGS="${LDFLAGS:+$LDFLAGS }$STAGED_LDFLAGS" \
       cmake -S "$source_dir" -B "$build_dir" \
         "${CMAKE_GENERATOR_ARGS[@]}" \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX="$IMEI_PREFIX" \
         -DCMAKE_INSTALL_LIBDIR=lib \
+        -DCMAKE_PREFIX_PATH="$STAGED_CMAKE_PREFIX_PATH" \
         -DCMAKE_INSTALL_RPATH="$IMEI_PREFIX/lib" \
         -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
         -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON \
@@ -545,11 +590,8 @@ build_libheif() {
     "" \
     "" \
     "$output_path"
-
-  install_built_package "$output_path"
 }
 
-# Build and package IMEI's private libjxl runtime.
 build_libjxl() {
   local upstream_version="$1"
   local deb_version
@@ -572,11 +614,12 @@ build_libjxl() {
 
   echo "Building imei-libjxl $upstream_version for $TARGET"
 
-  download_source_archive "libjxl" "$GH_FILE_BASE/libjxl/libjxl/tar.gz/v$upstream_version" "$LIBJXL_HASH" "$source_archive"
+  fetch_source_with_hash_policy "libjxl" "$GH_FILE_BASE/libjxl/libjxl/tar.gz/v$upstream_version" "$LIBJXL_HASH" "$source_archive"
   rm -rf "$source_dir"
   tar -xf "$source_archive" -C "$SOURCE_DIR"
   reset_dir "$build_dir"
   reset_dir "$stage_dir"
+  build_staged_env_paths
 
   populate_libjxl_third_party_deps \
     "$source_dir" \
@@ -600,7 +643,9 @@ build_libjxl() {
   fi
 
   run_logged_command "libjxl configure" \
-    env PKG_CONFIG_PATH="$IMEI_PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
+    env PKG_CONFIG_PATH="$STAGED_PKG_CONFIG_PATH" \
+      CPPFLAGS="${CPPFLAGS:+$CPPFLAGS }$STAGED_CPPFLAGS" \
+      LDFLAGS="${LDFLAGS:+$LDFLAGS }$STAGED_LDFLAGS" \
       cmake -S "$source_dir" -B "$build_dir" \
         "${CMAKE_GENERATOR_ARGS[@]}" \
         -DCMAKE_BUILD_TYPE=Release \
@@ -609,7 +654,7 @@ build_libjxl() {
         -DCMAKE_INSTALL_RPATH="$IMEI_PREFIX/lib" \
         -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
         -DCMAKE_INSTALL_RPATH_USE_LINK_PATH=ON \
-        -DCMAKE_PREFIX_PATH="$IMEI_PREFIX" \
+        -DCMAKE_PREFIX_PATH="$STAGED_CMAKE_PREFIX_PATH" \
         -DBUILD_TESTING=OFF \
         -DJPEGXL_ENABLE_TOOLS=OFF \
         -DJPEGXL_ENABLE_DEVTOOLS=OFF \
@@ -650,11 +695,8 @@ build_libjxl() {
     "" \
     "" \
     "$output_path"
-
-  install_built_package "$output_path"
 }
 
-# Expose the installed ImageMagick CLI tools in /usr/bin while keeping files under /opt/imei.
 create_imagemagick_symlinks() {
   local stage_dir="$1"
   local bin_dir="$stage_dir$IMEI_PREFIX/bin"
@@ -668,10 +710,6 @@ create_imagemagick_symlinks() {
   done
 }
 
-# IMEI exports ImageMagick command names into /usr/bin, so distro ImageMagick
-# command packages must be treated as conflicting system installs. Keep the
-# common/library packages co-installable because tools such as libvips depend on
-# distro MagickCore without needing the distro ImageMagick CLI package.
 imagemagick_conflict_packages() {
   printf '%s\n' \
     imagemagick \
@@ -699,7 +737,6 @@ join_lines_by() {
   printf '%s\n' "$output"
 }
 
-# Translate one delegate policy entry into an ImageMagick configure flag.
 append_delegate_configure_arg() {
   local delegate_name="$1"
   local configure_option
@@ -717,9 +754,6 @@ append_delegate_configure_arg() {
   IMAGEMAGICK_CONFIGURE_ARGS+=("--${enable_mode}-${configure_option}")
 }
 
-# Build the ImageMagick package against the already-built private delegate stack.
-# Delegate toggles are derived from the shared delegate policy so dependency
-# installation and configure flags stay aligned.
 build_imagemagick() {
   local upstream_version="$1"
   local deb_version
@@ -764,9 +798,9 @@ build_imagemagick() {
 
   if [[ "${upstream_version%%.*}" == "6" ]]; then
     dir_name="ImageMagick6-$upstream_version"
-    download_source_archive "imagemagick" "$GH_FILE_BASE/ImageMagick/ImageMagick6/tar.gz/$upstream_version" "$IMAGEMAGICK_HASH" "$source_archive"
+    fetch_source_with_hash_policy "imagemagick" "$GH_FILE_BASE/ImageMagick/ImageMagick6/tar.gz/$upstream_version" "$IMAGEMAGICK_HASH" "$source_archive"
   else
-    download_source_archive "imagemagick" "$GH_FILE_BASE/ImageMagick/ImageMagick/tar.gz/$upstream_version" "$IMAGEMAGICK_HASH" "$source_archive"
+    fetch_source_with_hash_policy "imagemagick" "$GH_FILE_BASE/ImageMagick/ImageMagick/tar.gz/$upstream_version" "$IMAGEMAGICK_HASH" "$source_archive"
   fi
 
   echo "Building imei-imagemagick $upstream_version for $TARGET"
@@ -776,6 +810,7 @@ build_imagemagick() {
   source_dir="$SOURCE_DIR/$dir_name"
   reset_dir "$build_dir"
   reset_dir "$stage_dir"
+  build_staged_env_paths
 
   if [[ "$SKIP_AOM" != "yes" ]]; then
     extra_depends+=("imei-libaom")
@@ -818,9 +853,9 @@ build_imagemagick() {
     cd "$source_dir"
     run_logged_command "ImageMagick configure" \
       env \
-        PKG_CONFIG_PATH="$IMEI_PREFIX/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}" \
-        CPPFLAGS="-I$IMEI_PREFIX/include" \
-        LDFLAGS="-L$IMEI_PREFIX/lib -Wl,-rpath,$IMEI_PREFIX/lib" \
+        PKG_CONFIG_PATH="$STAGED_PKG_CONFIG_PATH" \
+        CPPFLAGS="${CPPFLAGS:+$CPPFLAGS }$STAGED_CPPFLAGS" \
+        LDFLAGS="${LDFLAGS:+$LDFLAGS }$STAGED_LDFLAGS" \
         ./configure \
         --prefix="$IMEI_PREFIX" \
         --sysconfdir="$IMEI_PREFIX/etc" \
@@ -867,8 +902,6 @@ build_imagemagick() {
     "$provided_packages" \
     "$conflict_packages" \
     "$output_path"
-
-  install_built_package "$output_path"
 }
 
 build_aom "$AOM_VERSION"
@@ -876,7 +909,12 @@ build_libheif "$LIBHEIF_VERSION"
 build_libjxl "$LIBJXL_VERSION"
 build_imagemagick "$IMAGEMAGICK_VERSION"
 
-if [[ "$INSTALL_PACKAGES" == "yes" ]]; then
+if [[ "$INSTALL_PACKAGES" == "yes" ]] && ((${#BUILT_DEB_PACKAGES[@]} > 0)); then
+  APT_INSTALL_BIN="apt-get"
+  if command_exists apt-fast; then
+    APT_INSTALL_BIN="apt-fast"
+  fi
+  DEBIAN_FRONTEND=noninteractive "$APT_INSTALL_BIN" install -y --no-install-recommends "${BUILT_DEB_PACKAGES[@]}" >/dev/null
   run_post_install_smoke_tests
 fi
 
@@ -886,3 +924,4 @@ Target: $TARGET
 Architecture: $ARCH
 Output directory: $OUTPUT_DIR
 EOF
+

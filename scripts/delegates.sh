@@ -37,7 +37,6 @@ IMEI_DEFAULT_DELEGATES=(
   zstd
 )
 
-# Normalize user-facing delegate aliases to the canonical IMEI delegate name.
 delegate_normalize_name() {
   local value="${1,,}"
 
@@ -58,7 +57,6 @@ delegate_normalize_name() {
   esac
 }
 
-# Return success when the delegate is part of IMEI's known delegate inventory.
 delegate_is_known() {
   local normalized
 
@@ -69,7 +67,6 @@ delegate_is_known() {
   esac
 }
 
-# Map a delegate to the pkg-config module that proves dev support is present.
 delegate_pkgconfig_module() {
   case "$(delegate_normalize_name "$1")" in
   cairo) echo "cairo" ;;
@@ -97,7 +94,6 @@ delegate_pkgconfig_module() {
   esac
 }
 
-# Fallback packages for delegates that are not fully discoverable via pkg-config.
 delegate_package_fallbacks() {
   case "$(delegate_normalize_name "$1")" in
   gslib) echo "ghostscript gsfonts libgs-dev" ;;
@@ -113,7 +109,6 @@ delegate_package_fallbacks() {
   esac
 }
 
-# Map a delegate to the corresponding ImageMagick configure switch name.
 delegate_configure_option() {
   case "$(delegate_normalize_name "$1")" in
   djvu) echo "djvu" ;;
@@ -144,3 +139,4 @@ delegate_configure_option() {
   *) echo "" ;;
   esac
 }
+

@@ -1,14 +1,11 @@
 <div align=center>
 
 # IMEI - ImageMagick Easy Install
-#### Signed ImageMagick `.deb` packages for Debian and Ubuntu, with pre-built releases and local package builds.
+#### ImageMagick `.deb` packages for Debian and Ubuntu, with pre-built releases and local package builds.
 
-[![Release Packages](https://img.shields.io/github/actions/workflow/status/SoftCreatR/imei/main.yml?branch=main&style=flat-square)](https://github.com/SoftCreatR/imei/actions/workflows/main.yml)
-[![CI](https://img.shields.io/github/actions/workflow/status/SoftCreatR/imei/ci.yml?branch=main&label=ci&style=flat-square)](https://github.com/SoftCreatR/imei/actions/workflows/ci.yml)
-[![GitHub release](https://img.shields.io/github/release/SoftCreatR/imei?style=flat-square)](https://github.com/SoftCreatR/imei/releases)
-[![GitHub license](https://img.shields.io/github/license/SoftCreatR/imei?style=flat-square&color=lightgray)](LICENSE.md) [![Plant Tree](https://img.shields.io/badge/dynamic/json?color=brightgreen&label=Plant%20Tree&query=%24.total&url=https%3A%2F%2Fpublic.ecologi.com%2Fusers%2Fsoftcreatr%2Ftrees&style=flat-square)](https://ecologi.com/softcreatr?r=61212ab3fc69b8eb8a2014f4)  [![Installs](https://img.shields.io/badge/dynamic/json?style=flat-square&color=blue&label=installs&query=value&url=https://dist.1-2.dev/imei.php?cnt)](https://github.com/SoftCreatR/imei#one-step-automated-install)
-
-[![Codacy grade](https://img.shields.io/codacy/grade/db0b2b5f22454f4280e4623de9f7075f?style=flat-square&label=codacy%20grade)](https://app.codacy.com/gh/SoftCreatR/imei/dashboard) [![CodeFactor Grade](https://img.shields.io/codefactor/grade/github/SoftCreatR/imei?style=flat-square&label=codefactor%20rating)](https://www.codefactor.io/repository/github/softcreatr/imei)
+[![CI & Release](https://img.shields.io/github/actions/workflow/status/rokibhasansagar/imei/main.yml?branch=main&label=CI%20%26%20Release&style=flat-square)](https://github.com/rokibhasansagar/imei/actions/workflows/main.yml)
+[![GitHub release](https://img.shields.io/github/release/rokibhasansagar/imei?style=flat-square)](https://github.com/rokibhasansagar/imei/releases)
+[![GitHub license](https://img.shields.io/github/license/rokibhasansagar/imei?style=flat-square&color=lightgray)](LICENSE.md)
 
 </div>
 
@@ -20,8 +17,8 @@ IMEI installs ImageMagick and selected delegate libraries as proper Debian packa
 
 That gives you two installation paths:
 
-* pre-built signed `.deb` packages for supported release targets
-* local package builds for older systems or custom build options
+* pre-built `.deb` packages for supported release targets
+* local package builds for custom build options or unsupported targets
 
 In both cases, the end result is still managed by `apt` / `dpkg`, so removal stays clean.
 
@@ -34,40 +31,17 @@ IMEI is meant to solve the two common problems with ad-hoc ImageMagick install s
 
 IMEI keeps the convenience of an install script, but the actual installation happens through generated `.deb` packages.
 
-## Security Model
-
-IMEI verifies signatures in two places by default:
-
-* the local `imei.sh` script verifies itself against `imei.sh.sig`
-* pre-built release installs verify signed release metadata before any `.deb` is installed
-
-The release install path verifies:
-
-* `release-manifest.env`
-* `SHA256SUMS`
-* the downloaded package hashes listed in `SHA256SUMS`
-
-IMEI supports key rotation through the files in `keys/`. New signatures can point to a specific public key by key id, while older signatures can still be preserved in the keyring.
-
-Notes:
-
-* `--no-sig-verify` disables only installer self-verification and is intended for local development or recovery cases
-* self-update only trusts release bundles signed by a key that already exists in the local keyring
-* if you rotate to a brand-new key that is not yet trusted locally, one manual keyring refresh is still required once
-
 ## Compatibility
 
-Pre-built release assets are currently intended for these `amd64` and `arm64` targets:
+Pre-built release assets are currently intended for these active `amd64` and `arm64` targets:
 
-* Debian 11 (Bullseye)
 * Debian 12 (Bookworm)
 * Debian 13 (Trixie)
-* Ubuntu 20.04 (**Focal** Fossa)
 * Ubuntu 22.04 (**Jammy** Jellyfish)
 * Ubuntu 24.04 (**Noble** Numbat)
 * Ubuntu 26.04 (**Resolute** Raccoon)
 
-Other Debian and Ubuntu systems, including Ubuntu non-LTS releases, or other architectures, can still use IMEI through local package builds.
+Other active Debian and Ubuntu systems, including Ubuntu non-LTS releases, or other architectures, can still use IMEI through local package builds.
 
 ## Runtime Container
 
@@ -76,20 +50,20 @@ IMEI also publishes a small runtime container image built from the released `ubu
 Image:
 
 ```bash
-ghcr.io/softcreatr/imei-imagemagick:latest
+ghcr.io/rokibhasansagar/imei-imagemagick:latest
 ```
 
 Example:
 
 ```bash
-docker run --rm ghcr.io/softcreatr/imei-imagemagick:latest -version
+docker run --rm ghcr.io/rokibhasansagar/imei-imagemagick:latest -version
 ```
 
 The container image is intentionally a secondary delivery format:
 
 * it uses one base target only: `ubuntu24.04` (amd64 / arm64)
 * it is meant to provide the full ImageMagick 7 runtime in Dockerized environments, including longer-lived containers
-* the primary supported install path for host systems remains the signed `.deb` packages
+* the primary supported install path for host systems remains the `.deb` packages
 
 ## Package Layout
 
@@ -115,13 +89,12 @@ Upgrade note:
 
 Running `sudo ./imei.sh` does this:
 
-1. verifies the installer signature
-2. detects the local Debian/Ubuntu target
-3. checks whether a matching signed pre-built release exists
-4. installs pre-built packages when a match exists
-5. otherwise falls back to a local `.deb` build
+1. detects the local Debian/Ubuntu target
+2. checks whether a matching pre-built release exists
+3. installs pre-built packages (verifying `SHA256SUMS` when present) if a match exists
+4. otherwise falls back to a local `.deb` build
 
-This means supported current targets should normally use release assets, while older or customized installs automatically drop to the local build path.
+This means supported current targets should normally use release assets, while customized installs automatically drop to the local build path.
 
 ## Installation
 
@@ -134,16 +107,7 @@ bash "$t" && \
 rm "$t"
 ```
 
-Manual verification of the bootstrap launcher still works too:
-
-```bash
-wget https://dist.1-2.dev/imei.sh && \
-wget https://dist.1-2.dev/imei.sh.sig && \
-wget https://dist.1-2.dev/imei.sh.pem && \
-openssl dgst -sha512 -verify imei.sh.pem -signature imei.sh.sig imei.sh
-```
-
-The bootstrap launcher first tries to fetch the signed IMEI runtime bundle from the release assets. If that bundle is unavailable, it falls back to the repository source tree on `main`, where IMEI then follows its normal behavior: use pre-built packages when available, otherwise build locally.
+The bootstrap launcher first tries to fetch the IMEI runtime bundle from the release assets. If that bundle is unavailable, it falls back to the repository source tree on `main`, where IMEI then follows its normal behavior: use pre-built packages when available, otherwise build locally.
 
 If you want to pass options through the one-step installer, append them after `bash "$t"`:
 
@@ -157,7 +121,7 @@ rm "$t"
 Manual checkout install:
 
 ```bash
-git clone https://github.com/SoftCreatR/imei && \
+git clone https://github.com/rokibhasansagar/imei && \
 cd imei && \
 chmod +x imei.sh && \
 sudo ./imei.sh
@@ -171,12 +135,11 @@ To update the local IMEI checkout itself:
 ./imei.sh --self-update
 ```
 
-This downloads the signed IMEI runtime bundle from the selected release and updates:
+This downloads the IMEI runtime bundle from the selected release and updates:
 
 * `imei.sh`
 * `scripts/*`
 * `versions/*`
-* the public keyring in `keys/*`
 
 ## User Install Mode
 
@@ -236,13 +199,13 @@ sudo ./imei.sh --download-only --keep-downloads
 Install from a specific release tag:
 
 ```bash
-sudo ./imei.sh --release-tag im-7.1.2-18_aom-3.13.2_heif-1.21.2_jxl-0.11.2
+sudo ./imei.sh --release-tag im-7.1.2-37_aom-3.15.3_heif-1.23.7_jxl-0.13.0
 ```
 
 Test against a different release repository:
 
 ```bash
-sudo ./imei.sh --github-repository SoftCreatR/imei-private-test
+sudo ./imei.sh --github-repository rokibhasansagar/imei-private-test
 ```
 
 ## Local Build Commands
@@ -256,10 +219,11 @@ sudo ./imei.sh --build-local
 Common examples:
 
 ```bash
-sudo ./imei.sh --build-local --imagemagick-version 7.1.2-18
-sudo ./imei.sh --build-local --aom-version 3.13.2
-sudo ./imei.sh --build-local --libheif-version 1.21.2
-sudo ./imei.sh --build-local --jpeg-xl-version 0.11.2
+sudo ./imei.sh --build-local --imagemagick-version 7.1.2-37
+sudo ./imei.sh --build-local --aom-version 3.15.3 --skip-hash-check
+sudo ./imei.sh --build-local --libheif-version 1.23.7 --skip-hash-check
+sudo ./imei.sh --build-local --jpeg-xl-version 0.13.0 --skip-hash-check
+sudo ./imei.sh --build-local --use-build-dep
 sudo ./imei.sh --build-local --imagemagick-quantum-depth 8
 sudo ./imei.sh --build-local --imagemagick-opencl
 sudo ./imei.sh --build-local --imagemagick-build-static
@@ -271,6 +235,8 @@ sudo ./imei.sh --build-local --work-dir /tmp/imei-build
 sudo ./imei.sh --build-local --output-dir /tmp/imei-dist
 sudo ./imei.sh --build-local --keep-build-deps
 ```
+
+When overriding component versions (`--imagemagick-version` / `--im-version`, `--aom-version`, `--libheif-version` / `--heif-version`, `--jpeg-xl-version` / `--jxl-version`) during local or user-prefix builds, pass `--skip-hash-check` so builds do not fail against stale hashes pinned in `versions/*.hash`.
 
 ## PHP imagick
 
@@ -350,7 +316,7 @@ sudo make install
 
 General behavior:
 
-* without any options, `sudo ./imei.sh` verifies the installer, detects the local target, prefers a matching signed pre-built release, and falls back to a local package build if no supported release asset exists
+* without any options, `sudo ./imei.sh` detects the local target, prefers a matching pre-built release, and falls back to a local package build if no supported release asset exists
 * most build-specific flags force the local build path automatically, because a published pre-built package cannot be reconfigured on the target machine
 
 Installer path options:
@@ -364,17 +330,17 @@ Installer path options:
 * `--download-only`
   Downloads the selected release assets but does not install them. Default: off.
 * `--self-update`
-  Updates the local IMEI checkout itself from the signed self-update bundle instead of installing ImageMagick. Default: off.
+  Updates the local IMEI checkout itself from the self-update bundle instead of installing ImageMagick. Default: off.
 * `--download-dir <dir>`
   Uses a custom directory for downloaded release assets. Default: a temporary directory.
 * `--keep-downloads`
   Preserves downloaded release assets after install or download-only mode completes. Default: off.
 * `--no-sig-verify`
-  Skips only the local `imei.sh` self-signature check. Release metadata verification still applies to pre-built installs. Default: off.
+  Accepted for CLI compatibility (no-op).
 * `--release-tag <tag>`
   Installs or downloads assets from a specific GitHub release tag instead of `latest`. Default: latest release.
 * `--github-repository <owner/repo>`
-  Uses another GitHub repository as the release source. Default: `SoftCreatR/imei`.
+  Uses another GitHub repository as the release source. Default: `rokibhasansagar/imei`.
 * `--target <target>`
   Overrides automatic target detection. Mainly useful for testing, CI, or release-asset inspection. Default: detected local target.
 * `--help`
@@ -392,6 +358,10 @@ Local build and user-install options:
   Builds a specific `libheif` release instead of the pinned default.
 * `--jpeg-xl-version <version>`
   Builds a specific `libjxl` release instead of the pinned default.
+* `--skip-hash-check`
+  Allows custom `--*-version` overrides during local or user-prefix builds without failing against stale hashes in `versions/*.hash`. Default: off.
+* `--use-build-dep`
+  Uses temporary `deb-src` / `apt-get build-dep` and `apt-file` resolution instead of the default deduplicated direct `-dev` package lists. Default: off.
 * `--imagemagick-quantum-depth <n>`
   Sets the ImageMagick quantum depth. Valid values: `8`, `16`, `32`. Default: `16`.
 * `--imagemagick-opencl`
@@ -471,7 +441,7 @@ sudo apt remove imei-imagemagick imei-libheif imei-libjxl imei-libaom --purge
 
 <!-- versions start -->
 * ImageMagick version: `7.1.2-37 (Q16)`
-* libaom version: `3.13.3`
+* libaom version: `3.15.3`
 * libheif version: `1.23.7`
 * libjxl version: `0.13.0`
 <!-- versions end -->
@@ -479,6 +449,7 @@ sudo apt remove imei-imagemagick imei-libheif imei-libjxl imei-libaom --purge
 ## Operational Notes
 
 * `imei-imagemagick` is intended to be mutually exclusive with distro ImageMagick command packages. Distro ImageMagick common/library packages may still coexist when other packages, such as `libvips-tools`, need them as runtime dependencies. If stock ImageMagick commands are already installed, `apt` may remove them to install IMEI. Installing stock ImageMagick commands afterward may remove `imei-imagemagick` for the same reason. Use `--user-install` if you need IMEI without taking over `/usr/bin`.
+* Local `.deb` builds chain staged prefixes (`PKG_CONFIG_PATH`, `CMAKE_PREFIX_PATH`, `CPPFLAGS`, `LDFLAGS`, and `dpkg-shlibdeps -l`) across `$STAGE_ROOT/*$IMEI_PREFIX` and install generated `.deb` packages in a single batched `apt` transaction before running post-install smoke tests.
 * pre-built release assets are target-specific; if no exact match exists, IMEI falls back to a local build unless `--prebuilt-only` is set
 * release metadata must match the published asset filenames exactly, so release generation normalizes filenames before creating the manifest and checksums
 * `--user-install` is a separate source-build backend and intentionally does not try to behave like a package-managed install
@@ -486,3 +457,4 @@ sudo apt remove imei-imagemagick imei-libheif imei-libjxl imei-libaom --purge
 ## License
 
 [ISC](LICENSE.md) © [1-2.dev](https://1-2.dev)
+
