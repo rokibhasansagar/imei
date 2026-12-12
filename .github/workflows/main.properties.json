@@ -1,5 +1,5 @@
 {
-  "name": "Release Packages",
-  "description": "Build IMEI .deb packages for the current Debian and Ubuntu release targets and publish them on a GitHub release whenever tracked versions change.",
+  "name": "IMEI CI & Release",
+  "description": "Lint shell scripts, refresh tracked upstream versions daily, build IMEI .deb packages for active Debian/Ubuntu targets, and publish GitHub releases and GHCR runtime images.",
   "iconName": "github-octocat"
 }

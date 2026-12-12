@@ -18,18 +18,15 @@ IMEI_PREFIX="${IMEI_PREFIX:-/opt/imei}"
 # shellcheck disable=SC2034
 IMEI_MAINTAINER="Sascha Greuel <hello@1-2.dev>"
 # shellcheck disable=SC2034
-IMEI_HOMEPAGE="https://github.com/SoftCreatR/imei"
+IMEI_HOMEPAGE="https://github.com/rokibhasansagar/imei"
 IMEI_SOURCE_CACHE_DIR="${IMEI_SOURCE_CACHE_DIR:-}"
-IMEI_IMAGEMAGICK_BRAND="ImageMagick (IMEI - https://github.com/SoftCreatR/imei)"
+IMEI_IMAGEMAGICK_BRAND="ImageMagick (IMEI - https://github.com/rokibhasansagar/imei)"
 
-# Abort the current script with a consistent error prefix.
 die() {
   echo "Error: $*" >&2
   exit 1
 }
 
-# Run a command quietly on success but dump its captured output on failure so
-# CI logs stay concise without hiding the real error.
 run_logged_command() {
   local label="$1"
   shift
@@ -47,12 +44,10 @@ run_logged_command() {
   return 1
 }
 
-# Test whether one command is available in PATH.
 command_exists() {
   command -v "$1" >/dev/null 2>&1
 }
 
-# Require a set of commands up front so failures happen early and clearly.
 require_commands() {
   local missing=()
   local cmd
@@ -68,27 +63,6 @@ require_commands() {
   fi
 }
 
-# Focal's default GCC 9 is too old for current libheif releases, which use
-# C++20 library APIs such as std::ranges. Prefer the newer distro compiler on
-# that target unless the caller explicitly selected another toolchain.
-configure_target_toolchain() {
-  local target="$1"
-
-  case "$target" in
-  ubuntu20.04)
-    if [[ -z "${CC:-}" ]]; then
-      command_exists gcc-10 || die "Ubuntu 20.04 builds require gcc-10. Install gcc-10 or set CC to a compatible compiler."
-      export CC=gcc-10
-    fi
-    if [[ -z "${CXX:-}" ]]; then
-      command_exists g++-10 || die "Ubuntu 20.04 builds require g++-10. Install g++-10 or set CXX to a compatible compiler."
-      export CXX=g++-10
-    fi
-    ;;
-  esac
-}
-
-# Download a file with the default retry policy used across IMEI scripts.
 fetch_file() {
   local url="$1"
   local output="$2"
@@ -96,7 +70,6 @@ fetch_file() {
   curl -fsSL --retry 3 --retry-delay 1 "$url" -o "$output"
 }
 
-# Download a reusable source/dependency archive with an optional shared cache.
 cacheable_fetch_file() {
   local url="$1"
   local output="$2"
@@ -122,20 +95,16 @@ cacheable_fetch_file() {
   fi
 }
 
-# Read a tracked component version from versions/.
 read_version_file() {
   local name="$1"
   tr -d '\n' <"$VERSIONS_DIR/$name.version"
 }
 
-# Read a tracked component hash from versions/.
 read_hash_file() {
   local name="$1"
   tr -d '\n' <"$VERSIONS_DIR/$name.hash"
 }
 
-# Test whether a header exists in the system include paths or the active IMEI
-# prefix, when one is in use.
 header_exists() {
   local header_path="$1"
 
@@ -145,13 +114,10 @@ header_exists() {
   return 1
 }
 
-# Test whether a pkg-config module is currently resolvable.
 pkgconfig_exists() {
   pkg-config --exists "$1" >/dev/null 2>&1
 }
 
-# Test whether a CMake package config file is available in the common system or
-# IMEI prefix search paths.
 cmake_package_exists() {
   local package_name="$1"
   local search_root
@@ -178,7 +144,6 @@ cmake_package_exists() {
   return 1
 }
 
-# Read one pinned third-party dependency revision from a local libjxl deps.sh.
 read_libjxl_dep_revision_from_file() {
   local deps_file="$1"
   local variable_name="$2"
@@ -193,8 +158,6 @@ read_libjxl_dep_revision_from_file() {
   printf '%s\n' "$revision"
 }
 
-# Read the download_github project/source entry for one dependency from a local
-# libjxl deps.sh, preserving the exact upstream mapping.
 read_libjxl_dep_project_from_file() {
   local deps_file="$1"
   local dep_path="$2"
@@ -216,8 +179,6 @@ read_libjxl_dep_project_from_file() {
   printf '%s\n' "$project"
 }
 
-# Download one selected libjxl third_party dependency into an extracted source
-# tree, following the exact revision and source mapping from libjxl's deps.sh.
 download_libjxl_third_party_dep() {
   local deps_file="$1"
   local source_dir="$2"
@@ -301,8 +262,6 @@ libjxl_dep_is_vendored() {
   [[ -d "$source_dir/$dep_path" ]]
 }
 
-# Populate only the selected libjxl third_party dependencies from the extracted
-# upstream deps.sh, and only when the system/prefix does not already provide them.
 populate_libjxl_third_party_deps() {
   local source_dir="$1"
   shift
@@ -322,19 +281,16 @@ populate_libjxl_third_party_deps() {
   done
 }
 
-# Make a string safe for Debian version and package naming contexts.
 sanitize_version() {
   local value="$1"
   printf '%s\n' "${value//[^0-9A-Za-z.+:~-]/}"
 }
 
-# Convert an upstream version into the Debian-friendly variant IMEI uses.
 deb_version_from_upstream() {
   local value="$1"
   printf '%s\n' "${value//-/.}"
 }
 
-# Build the synthetic release tag from the tracked component versions.
 stack_release_tag() {
   printf 'im-%s_aom-%s_heif-%s_jxl-%s\n' \
     "$(read_version_file imagemagick)" \
@@ -343,8 +299,6 @@ stack_release_tag() {
     "$(read_version_file libjxl)"
 }
 
-# Patch the generated ImageMagick version header so the runtime version string
-# clearly identifies IMEI builds while preserving the upstream version number.
 patch_imagemagick_version_branding() {
   local source_dir="$1"
   local version_header="$source_dir/MagickCore/version.h"
@@ -356,8 +310,6 @@ patch_imagemagick_version_branding() {
     "$version_header"
 }
 
-# Patch libheif sources for older GCC releases that reject the defaulted
-# comparison operators used in nclx_profile.
 patch_libheif_source_compatibility() {
   local source_dir="$1"
   local nclx_header="$source_dir/libheif/nclx.h"
@@ -373,9 +325,6 @@ patch_libheif_source_compatibility() {
   ' "$nclx_header"
 }
 
-# Copy staged/installed runtime libraries into the canonical IMEI libdir when
-# an upstream build system chooses another libdir such as lib64 or a
-# multiarch-specific subdirectory.
 normalize_runtime_library_locations() {
   local search_root="$1"
   local target_lib_dir="$2"
@@ -393,8 +342,6 @@ normalize_runtime_library_locations() {
   done
 }
 
-# Ensure the canonical IMEI libdir contains all required runtime libraries
-# after an install step.
 require_runtime_libraries() {
   local target_lib_dir="$1"
   shift
@@ -407,7 +354,6 @@ require_runtime_libraries() {
   done
 }
 
-# Collapse a target label to its distro family.
 target_os_family() {
   case "$1" in
   debian*) echo "debian" ;;
@@ -416,13 +362,10 @@ target_os_family() {
   esac
 }
 
-# Human-readable name for a supported release target.
 target_label() {
   case "$1" in
-  debian11) echo "Debian 11 (Bullseye)" ;;
   debian12) echo "Debian 12 (Bookworm)" ;;
   debian13) echo "Debian 13 (Trixie)" ;;
-  ubuntu20.04) echo "Ubuntu 20.04 (Focal Fossa)" ;;
   ubuntu22.04) echo "Ubuntu 22.04 (Jammy Jellyfish)" ;;
   ubuntu22.10) echo "Ubuntu 22.10 (Kinetic Kudu)" ;;
   ubuntu23.04) echo "Ubuntu 23.04 (Lunar Lobster)" ;;
@@ -436,13 +379,10 @@ target_label() {
   esac
 }
 
-# Container base image used by CI for a supported release target.
 target_container_image() {
   case "$1" in
-  debian11) echo "debian:11" ;;
   debian12) echo "debian:12" ;;
   debian13) echo "debian:13" ;;
-  ubuntu20.04) echo "ubuntu:20.04" ;;
   ubuntu22.04) echo "ubuntu:22.04" ;;
   ubuntu22.10) echo "ubuntu:22.10" ;;
   ubuntu23.04) echo "ubuntu:23.04" ;;
@@ -456,7 +396,6 @@ target_container_image() {
   esac
 }
 
-# Return success when the architecture has published prebuilt package support.
 prebuilt_arch_is_supported() {
   case "$1" in
   amd64 | arm64) return 0 ;;
@@ -464,7 +403,6 @@ prebuilt_arch_is_supported() {
   esac
 }
 
-# Return success when the target/architecture tuple has published prebuilt package support.
 target_is_prebuilt_supported() {
   local target="$1"
   local arch="${2:-amd64}"
@@ -474,24 +412,21 @@ target_is_prebuilt_supported() {
   fi
 
   case "$target" in
-  debian11 | debian12 | debian13 | ubuntu20.04 | ubuntu22.04 | ubuntu24.04 | ubuntu26.04) return 0 ;;
+  debian12 | debian13 | ubuntu22.04 | ubuntu24.04 | ubuntu26.04) return 0 ;;
   *) return 1 ;;
   esac
 }
 
-# Normalize arbitrary target fragments into env-var-safe slugs.
 target_slug() {
   printf '%s\n' "${1//[^0-9A-Za-z]/_}"
 }
 
-# Build the manifest variable stem for one target/architecture tuple.
 manifest_target_var() {
   local target="$1"
   local arch="$2"
   printf '%s\n' "$(printf '%s_%s' "$(target_slug "$target")" "$(target_slug "$arch")" | tr '[:lower:]' '[:upper:]')"
 }
 
-# Detect the current system as one of IMEI's Debian/Ubuntu target identifiers.
 detect_local_target() {
   if [[ ! -r /etc/os-release ]]; then
     die "Unable to detect operating system. /etc/os-release is missing."
@@ -513,7 +448,6 @@ detect_local_target() {
   esac
 }
 
-# Download and verify one upstream source archive against the tracked SHA1.
 download_source_archive() {
   local component="$1"
   local url="$2"
@@ -532,12 +466,10 @@ download_source_archive() {
   fi
 }
 
-# Filter empty lines from stdin.
 strip_empty_lines() {
   sed '/^[[:space:]]*$/d'
 }
 
-# Join all remaining arguments with the given delimiter.
 join_by() {
   local delimiter="$1"
   shift
@@ -554,12 +486,10 @@ join_by() {
   done
 }
 
-# Flatten control-file values to a single line for dpkg metadata.
 escape_control_value() {
   printf '%s' "$1" | tr '\n' ' '
 }
 
-# Print focused runtime diagnostics for ImageMagick module-loading failures.
 dump_imagemagick_runtime_diagnostics() {
   local magick_cmd="$1"
   local format_name="$2"
@@ -648,9 +578,6 @@ dump_imagemagick_runtime_diagnostics() {
   esac
 }
 
-# Smoke-test an installed ImageMagick runtime by verifying the core commands
-# start successfully and expected formats/delegates are exposed through
-# `magick -list format` or `magick -version`.
 smoke_test_imagemagick_installation() {
   local magick_cmd="$1"
   local identify_cmd="$2"
@@ -704,3 +631,4 @@ smoke_test_imagemagick_installation() {
   printf 'ImageMagick smoke test passed: %s\n' "$(join_by ', ' "${verified_formats[@]}")"
   rm -f "$version_output" "$formats_output"
 }
+

@@ -1,56 +1,257 @@
-name: Release Packages
+name: IMEI CI & Release
 
 on:
   push:
     branches:
+      - '**'
+    tags-ignore:
+      - '**'
+  pull_request:
+    branches:
       - main
-    paths:
-      - 'versions/*'
+  schedule:
+    - cron: '0 0 * * *'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Execution mode'
+        type: choice
+        default: release
+        options:
+          - release
+          - update-versions
+          - ci
+          - all
+      skip_hash_check:
+        description: 'Pass --skip-hash-check to scripts/build-packages.sh'
+        type: boolean
+        default: false
+      use_build_dep:
+        description: 'Pass --use-build-dep to scripts/install-build-deps.sh'
+        type: boolean
+        default: false
+
+concurrency:
+  group: imei-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 env:
   GITHUB_TOKEN: ${{ github.token }}
 
 jobs:
+  Prepare:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      run_update: ${{ steps.route.outputs.run_update }}
+      run_release: ${{ steps.route.outputs.run_release }}
+
+    steps:
+      - name: Git checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed paths and route jobs
+        id: route
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          DISPATCH_MODE: ${{ inputs.mode }}
+        run: |
+          run_lint="false"
+          run_update="false"
+          run_release="false"
+          refresh_bootstrap="false"
+
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            run_lint="true"
+          elif [[ "$EVENT_NAME" == "schedule" ]]; then
+            run_update="true"
+          elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            case "${DISPATCH_MODE:-release}" in
+            ci)
+              run_lint="true"
+              ;;
+            update-versions)
+              run_update="true"
+              ;;
+            release)
+              run_release="true"
+              ;;
+            all)
+              run_lint="true"
+              run_update="true"
+              run_release="true"
+              ;;
+            esac
+          elif [[ "$EVENT_NAME" == "push" ]]; then
+            if [[ -z "$BEFORE_SHA" || "$BEFORE_SHA" == "0000000000000000000000000000000000000000" ]]; then
+              changed_files="$(git diff-tree --no-commit-id --name-only -r "$GITHUB_SHA")"
+            else
+              changed_files="$(git diff --name-only "$BEFORE_SHA" "$GITHUB_SHA")"
+            fi
+
+            versions_changed="false"
+            updater_changed="false"
+            non_version_changed="false"
+
+            while IFS= read -r path; do
+              [[ -n "$path" ]] || continue
+              if [[ "$path" == versions/* ]]; then
+                versions_changed="true"
+              else
+                non_version_changed="true"
+              fi
+              if [[ "$path" == "update_version_info.sh" ]]; then
+                updater_changed="true"
+              fi
+            done <<<"$changed_files"
+
+            if [[ "$non_version_changed" == "true" ]]; then
+              run_lint="true"
+            fi
+
+            if [[ "$REF_NAME" == "refs/heads/main" ]]; then
+              if [[ "$updater_changed" == "true" ]]; then
+                run_update="true"
+              fi
+              if [[ "$versions_changed" == "true" ]]; then
+                run_release="true"
+              fi
+              if [[ "$non_version_changed" == "true" && "$run_update" != "true" && "$run_release" != "true" ]]; then
+                refresh_bootstrap="true"
+              fi
+            fi
+          fi
+
+          {
+            echo "run_lint=$run_lint"
+            echo "run_update=$run_update"
+            echo "run_release=$run_release"
+            echo "refresh_bootstrap=$refresh_bootstrap"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Validate Bash syntax and ShellCheck
+        if: steps.route.outputs.run_lint == 'true'
+        run: |
+          scripts_to_check=(imei.sh update_version_info.sh scripts/*.sh)
+          if [[ -f imei-bootstrap.sh ]]; then
+            scripts_to_check+=(imei-bootstrap.sh)
+          fi
+
+          for script in "${scripts_to_check[@]}"; do
+            bash -n "$script"
+          done
+
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends shellcheck
+          fi
+
+          shellcheck "${scripts_to_check[@]}"
+
+      - name: Refresh committed bootstrap launcher
+        if: steps.route.outputs.refresh_bootstrap == 'true'
+        run: |
+          [[ -f ./scripts/generate-bootstrap.sh ]] || exit 0
+          bash ./scripts/generate-bootstrap.sh imei-bootstrap.sh
+
+          if git diff --quiet -- imei-bootstrap.sh; then
+            exit 0
+          fi
+
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git add imei-bootstrap.sh
+          git commit -m "Update bootstrap launcher"
+          git push
+
+  UpdateVersions:
+    needs: Prepare
+    if: needs.Prepare.outputs.run_update == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      pushed: ${{ steps.push_changes.outputs.pushed }}
+      commit_sha: ${{ steps.push_changes.outputs.commit_sha }}
+
+    steps:
+      - name: Git checkout
+        uses: actions/checkout@v7
+        with:
+          ref: main
+
+      - name: Ensure updater dependencies
+        run: |
+          missing=()
+          for cmd in git perl curl; do
+            command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+          done
+          if ((${#missing[@]} > 0)); then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends "${missing[@]}"
+          fi
+
+      - name: Update version information
+        run: bash ./update_version_info.sh
+
+      - name: Commit and push changes
+        id: push_changes
+        run: |
+          if git diff --quiet -- README.md versions/*.version versions/*.hash; then
+            echo "pushed=false" >>"$GITHUB_OUTPUT"
+            echo "commit_sha=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git add README.md versions/*.version versions/*.hash
+          git commit -m "Update tracked upstream versions"
+          git push
+          echo "pushed=true" >>"$GITHUB_OUTPUT"
+          echo "commit_sha=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+
   BuildPackages:
+    needs: [Prepare, UpdateVersions]
+    if: >-
+      always() &&
+      needs.Prepare.result == 'success' &&
+      (needs.UpdateVersions.result == 'success' || needs.UpdateVersions.result == 'skipped') &&
+      (needs.Prepare.outputs.run_release == 'true' || needs.UpdateVersions.outputs.pushed == 'true')
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: debian11
-            arch: amd64
-            runner: ubuntu-latest
           - target: debian12
             arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
           - target: debian13
             arch: amd64
-            runner: ubuntu-latest
-          - target: ubuntu20.04
-            arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-26.04
           - target: ubuntu22.04
             arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
           - target: ubuntu24.04
             arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-24.04
           - target: ubuntu26.04
             arch: amd64
-            runner: ubuntu-latest
-          - target: debian11
-            arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04
           - target: debian12
             arch: arm64
             runner: ubuntu-24.04-arm
           - target: debian13
             arch: arm64
-            runner: ubuntu-24.04-arm
-          - target: ubuntu20.04
-            arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
           - target: ubuntu22.04
             arch: arm64
             runner: ubuntu-24.04-arm
@@ -59,14 +260,16 @@ jobs:
             runner: ubuntu-24.04-arm
           - target: ubuntu26.04
             arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
 
     steps:
       - name: Git checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.UpdateVersions.outputs.commit_sha || github.sha }}
 
       - name: Restore source archive cache
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: .imei-cache/sources
           key: imei-sources-v1-${{ hashFiles('versions/*') }}
@@ -74,17 +277,33 @@ jobs:
             imei-sources-v1-
 
       - name: Build packages in container
+        env:
+          IMEI_TARGET: ${{ matrix.target }}
+          USE_BUILD_DEP: ${{ inputs.use_build_dep }}
+          SKIP_HASH_CHECK: ${{ inputs.skip_hash_check }}
         run: |
           mkdir -p .imei-cache/sources
-          image="$(bash -lc '. ./scripts/common.sh; target_container_image "${{ matrix.target }}"')"
+          image="$(bash -lc '. ./scripts/common.sh; target_container_image "$IMEI_TARGET"')"
+          deps_flags=""
+          build_flags=""
+          if [[ "${USE_BUILD_DEP:-false}" == "true" ]]; then
+            deps_flags="--use-build-dep"
+          fi
+          if [[ "${SKIP_HASH_CHECK:-false}" == "true" ]]; then
+            build_flags="--skip-hash-check"
+          fi
+
           docker run --rm \
             -v "$PWD:/workspace" \
             -w /workspace \
             -e IMEI_SOURCE_CACHE_DIR=/workspace/.imei-cache/sources \
+            -e IMEI_TARGET="$IMEI_TARGET" \
+            -e DEPS_FLAGS="$deps_flags" \
+            -e BUILD_FLAGS="$build_flags" \
             "$image" \
             bash -lc '
-              bash ./scripts/install-build-deps.sh &&
-              bash ./scripts/build-packages.sh --target "${{ matrix.target }}" --output-dir "/workspace/dist/${{ matrix.target }}"
+              bash ./scripts/install-build-deps.sh $DEPS_FLAGS &&
+              bash ./scripts/build-packages.sh --target "$IMEI_TARGET" --output-dir "/workspace/dist/$IMEI_TARGET" $BUILD_FLAGS
             '
 
       - name: Upload build artifacts
@@ -92,18 +311,21 @@ jobs:
         with:
           name: packages-${{ matrix.target }}-${{ matrix.arch }}
           path: dist/${{ matrix.target }}/*.deb
+          compression-level: 0
           if-no-files-found: error
 
   PublishRelease:
-    needs: BuildPackages
+    needs: [UpdateVersions, BuildPackages]
+    if: needs.BuildPackages.result == 'success'
     runs-on: ubuntu-latest
-
     permissions:
       contents: write
 
     steps:
       - name: Git checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.UpdateVersions.outputs.pushed == 'true' && 'main' || github.ref_name }}
 
       - name: Download package artifacts
         uses: actions/download-artifact@v8
@@ -112,7 +334,7 @@ jobs:
           pattern: packages-*
           merge-multiple: false
 
-      - name: Normalize artifact layout
+      - name: Normalize artifact layout and filenames
         run: |
           shopt -s nullglob
           for artifact_dir in dist/packages-*; do
@@ -124,8 +346,6 @@ jobs:
             rmdir "$artifact_dir"
           done
 
-      - name: Normalize release asset filenames
-        run: |
           find dist -type f -name '*.deb' -print0 | while IFS= read -r -d '' package_path; do
             package_dir="$(dirname "$package_path")"
             package_name="$(basename "$package_path")"
@@ -139,49 +359,22 @@ jobs:
         run: |
           bash ./scripts/generate-release-manifest.sh dist dist/release-manifest.env dist/SHA256SUMS
           echo "RELEASE_TAG=$(bash ./scripts/stack-release-tag.sh)" >>"$GITHUB_ENV"
-          echo "SIGNING_KEY_ID=$(tr -d '\n' < keys/active.key)" >>"$GITHUB_ENV"
 
       - name: Build self-update bundle
         run: |
-          tar \
-            --exclude='keys/private-*.pem' \
-            -czf dist/imei-update.tar.gz \
+          tar -czf dist/imei-update.tar.gz \
             imei.sh \
-            imei.sh.sig \
-            imei.sh.sig.key \
-            imei.sh.pem \
             update_version_info.sh \
             README.md \
             LICENSE.md \
             scripts \
-            keys \
             versions
 
       - name: Generate one-step bootstrap launcher
         run: |
-          bash ./scripts/generate-bootstrap.sh dist/imei-bootstrap.sh
-
-      - name: Sign release assets and metadata
-        env:
-          PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
-        run: |
-          echo "$PRIVATE_KEY" > private.pem
-          openssl dgst -sha512 -sign private.pem -out dist/imei-bootstrap.sh.sig dist/imei-bootstrap.sh
-          openssl dgst -sha512 -sign private.pem -out dist/imei-update.tar.gz.sig dist/imei-update.tar.gz
-          openssl dgst -sha512 -sign private.pem -out dist/release-manifest.env.sig dist/release-manifest.env
-          openssl dgst -sha512 -sign private.pem -out dist/SHA256SUMS.sig dist/SHA256SUMS
-          printf '%s\n' "${{ env.SIGNING_KEY_ID }}" > dist/imei-bootstrap.sh.sig.key
-          printf '%s\n' "${{ env.SIGNING_KEY_ID }}" > dist/imei-update.tar.gz.sig.key
-          printf '%s\n' "${{ env.SIGNING_KEY_ID }}" > dist/release-manifest.env.sig.key
-          printf '%s\n' "${{ env.SIGNING_KEY_ID }}" > dist/SHA256SUMS.sig.key
-          rm private.pem
-
-      - name: Verify release asset signatures
-        run: |
-          openssl dgst -sha512 -verify "keys/${{ env.SIGNING_KEY_ID }}.pem" -signature dist/imei-bootstrap.sh.sig dist/imei-bootstrap.sh
-          openssl dgst -sha512 -verify "keys/${{ env.SIGNING_KEY_ID }}.pem" -signature dist/imei-update.tar.gz.sig dist/imei-update.tar.gz
-          openssl dgst -sha512 -verify "keys/${{ env.SIGNING_KEY_ID }}.pem" -signature dist/release-manifest.env.sig dist/release-manifest.env
-          openssl dgst -sha512 -verify "keys/${{ env.SIGNING_KEY_ID }}.pem" -signature dist/SHA256SUMS.sig dist/SHA256SUMS
+          if [[ -f ./scripts/generate-bootstrap.sh ]]; then
+            bash ./scripts/generate-bootstrap.sh dist/imei-bootstrap.sh
+          fi
 
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v3
@@ -192,31 +385,17 @@ jobs:
           files: |
             imei.sh
             dist/imei-bootstrap.sh
-            dist/imei-bootstrap.sh.sig
-            dist/imei-bootstrap.sh.sig.key
             dist/*/*.deb
             dist/imei-update.tar.gz
-            dist/imei-update.tar.gz.sig
-            dist/imei-update.tar.gz.sig.key
-            imei.sh.sig
-            imei.sh.sig.key
-            imei.sh.pem
-            keys/*.pem
-            keys/active.key
             dist/release-manifest.env
-            dist/release-manifest.env.sig
-            dist/release-manifest.env.sig.key
             dist/SHA256SUMS
-            dist/SHA256SUMS.sig
-            dist/SHA256SUMS.sig.key
           overwrite_files: true
 
-      - name: Refresh committed bootstrap launcher
+      - name: Refresh and commit bootstrap launcher
         run: |
+          [[ -f ./scripts/generate-bootstrap.sh ]] || exit 0
           bash ./scripts/generate-bootstrap.sh imei-bootstrap.sh
 
-      - name: Commit updated bootstrap launcher
-        run: |
           if git diff --quiet -- imei-bootstrap.sh; then
             exit 0
           fi
@@ -225,19 +404,22 @@ jobs:
           git config user.name "github-actions[bot]"
           git add imei-bootstrap.sh
           git commit -m "Update bootstrap launcher"
-          git push
+          git pull --rebase origin main
+          git push origin HEAD:main
 
   PublishRuntimeImage:
-    needs: PublishRelease
+    needs: [UpdateVersions, PublishRelease]
+    if: needs.PublishRelease.result == 'success'
     runs-on: ubuntu-latest
-
     permissions:
       contents: read
       packages: write
 
     steps:
       - name: Git checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.UpdateVersions.outputs.commit_sha || github.sha }}
 
       - name: Download ubuntu24.04 package artifacts
         uses: actions/download-artifact@v8
@@ -246,7 +428,7 @@ jobs:
           pattern: packages-ubuntu24.04-*
           merge-multiple: false
 
-      - name: Normalize artifact layout
+      - name: Normalize artifact layout and filenames
         run: |
           shopt -s nullglob
           mkdir -p dist/ubuntu24.04
@@ -255,8 +437,6 @@ jobs:
             rmdir "$artifact_dir"
           done
 
-      - name: Normalize release asset filenames
-        run: |
           find dist -type f -name '*.deb' -print0 | while IFS= read -r -d '' package_path; do
             package_dir="$(dirname "$package_path")"
             package_name="$(basename "$package_path")"
@@ -292,6 +472,8 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           provenance: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
           tags: |
             ${{ env.IMAGE_NAME }}:${{ env.RELEASE_TAG }}
             ${{ env.IMAGE_NAME }}:ubuntu24.04
@@ -302,3 +484,4 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ env.RELEASE_TAG }}
+

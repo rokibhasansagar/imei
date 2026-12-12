@@ -19,6 +19,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TARGET="$(detect_local_target)"
 WORK_DIR="/tmp/imei-user-build"
 KEEP_WORKDIR="no"
+SKIP_HASH_CHECK="no"
 SKIP_AOM="no"
 SKIP_LIBHEIF="no"
 SKIP_JXL="no"
@@ -47,6 +48,7 @@ Options:
   --target <target>                 Override target label (informational)
   --work-dir <dir>                  Build workspace
   --keep-work-dir                   Keep the build workspace after completion
+  --skip-hash-check                 Allow custom versions without a pre-pinned hash
   --skip-aom                        Do not build libaom
   --skip-libheif                    Do not build libheif
   --skip-jpeg-xl                    Do not build libjxl
@@ -102,6 +104,13 @@ while [[ $# -gt 0 ]]; do
     ;;
   --keep-work-dir)
     KEEP_WORKDIR="yes"
+    shift
+    ;;
+  --skip-hash-check)
+    SKIP_HASH_CHECK="yes"
+    shift
+    ;;
+  --use-build-dep)
     shift
     ;;
   --skip-aom)
@@ -166,10 +175,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-require_commands curl sha1sum tar make cmake pkg-config sed find xargs
-if [[ "$SKIP_LIBHEIF" != "yes" ]]; then
-  configure_target_toolchain "$TARGET"
-fi
+require_commands curl sha1sum sha256sum tar make cmake pkg-config sed find xargs
 
 if command_exists ninja; then
   CMAKE_GENERATOR_ARGS=(-G Ninja)
@@ -206,6 +212,27 @@ cleanup() {
 }
 
 trap cleanup EXIT
+
+fetch_source_with_hash_policy() {
+  local component_name="$1"
+  local url="$2"
+  local expected_hash="$3"
+  local archive_path="$4"
+  local actual_hash=""
+
+  if [[ "$SKIP_HASH_CHECK" == "yes" ]]; then
+    rm -f "$archive_path"
+    curl -fsSL --retry 3 --retry-delay 1 "$url" -o "$archive_path"
+    case "${#expected_hash}" in
+    64) actual_hash="$(sha256sum "$archive_path" | awk '{print $1}')" ;;
+    40 | *) actual_hash="$(sha1sum "$archive_path" | awk '{print $1}')" ;;
+    esac
+    download_source_archive "$component_name" "$url" "$actual_hash" "$archive_path"
+    return 0
+  fi
+
+  download_source_archive "$component_name" "$url" "$expected_hash" "$archive_path"
+}
 
 run_post_install_smoke_tests() {
   local expected_formats=("JPEG")
@@ -254,7 +281,7 @@ build_aom() {
 
   echo "Building libaom $upstream_version for user prefix $IMEI_PREFIX"
 
-  download_source_archive "aom" "$GH_FILE_BASE/SoftCreatR/aom/tar.gz/v$upstream_version" "$AOM_HASH" "$source_archive"
+  fetch_source_with_hash_policy "aom" "$GH_FILE_BASE/rokibhasansagar/aom/tar.gz/v$upstream_version" "$AOM_HASH" "$source_archive"
   rm -rf "$source_dir"
   tar -xf "$source_archive" -C "$SOURCE_DIR"
   reset_dir "$build_dir"
@@ -296,7 +323,7 @@ build_libheif() {
 
   echo "Building libheif $upstream_version for user prefix $IMEI_PREFIX"
 
-  download_source_archive "libheif" "$GH_FILE_BASE/strukturag/libheif/tar.gz/v$upstream_version" "$LIBHEIF_HASH" "$source_archive"
+  fetch_source_with_hash_policy "libheif" "$GH_FILE_BASE/strukturag/libheif/tar.gz/v$upstream_version" "$LIBHEIF_HASH" "$source_archive"
   rm -rf "$source_dir"
   tar -xf "$source_archive" -C "$SOURCE_DIR"
   patch_libheif_source_compatibility "$source_dir"
@@ -352,7 +379,7 @@ build_libjxl() {
 
   echo "Building libjxl $upstream_version for user prefix $IMEI_PREFIX"
 
-  download_source_archive "libjxl" "$GH_FILE_BASE/libjxl/libjxl/tar.gz/v$upstream_version" "$LIBJXL_HASH" "$source_archive"
+  fetch_source_with_hash_policy "libjxl" "$GH_FILE_BASE/libjxl/libjxl/tar.gz/v$upstream_version" "$LIBJXL_HASH" "$source_archive"
   rm -rf "$source_dir"
   tar -xf "$source_archive" -C "$SOURCE_DIR"
   reset_dir "$build_dir"
@@ -455,9 +482,9 @@ build_imagemagick() {
 
   if [[ "${upstream_version%%.*}" == "6" ]]; then
     dir_name="ImageMagick6-$upstream_version"
-    download_source_archive "imagemagick" "$GH_FILE_BASE/ImageMagick/ImageMagick6/tar.gz/$upstream_version" "$IMAGEMAGICK_HASH" "$source_archive"
+    fetch_source_with_hash_policy "imagemagick" "$GH_FILE_BASE/ImageMagick/ImageMagick6/tar.gz/$upstream_version" "$IMAGEMAGICK_HASH" "$source_archive"
   else
-    download_source_archive "imagemagick" "$GH_FILE_BASE/ImageMagick/ImageMagick/tar.gz/$upstream_version" "$IMAGEMAGICK_HASH" "$source_archive"
+    fetch_source_with_hash_policy "imagemagick" "$GH_FILE_BASE/ImageMagick/ImageMagick/tar.gz/$upstream_version" "$IMAGEMAGICK_HASH" "$source_archive"
   fi
 
   echo "Building ImageMagick $upstream_version for user prefix $IMEI_PREFIX"
@@ -551,3 +578,4 @@ Add IMEI to your shell with:
 Remove the user install with:
   rm -rf "$IMEI_PREFIX"
 EOF
+
